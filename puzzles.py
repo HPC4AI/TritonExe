@@ -216,6 +216,8 @@ def add_kernel(x_ptr, z_ptr, N0, B0: tl.constexpr):
     off_x = tl.arange(0, B0)
     x = tl.load(x_ptr + off_x)
     # Finish me!
+    x = x + 10.0
+    tl.store(z_ptr + off_x, x)
     return
 
 
@@ -237,6 +239,24 @@ def add2_spec(x: Float32[200,]) -> Float32[200,]:
 @triton.jit
 def add_mask2_kernel(x_ptr, z_ptr, N0, B0: tl.constexpr):
     # Finish me!
+
+    # iter = tl.cdiv(N0, B0) # use triton func
+    # offset = tl.arange(0, B0)
+    # for i in range(0, iter):
+    #     block_start = i * B0
+    #     block_offset = block_start + offset
+    #     mask = block_offset < N0
+    #     x_i = tl.load(x_ptr + block_offset, mask=mask) # edge case check
+    #     x_i  = x_i + 10
+    #     tl.store(z_ptr + block_offset, x_i, mask=mask)
+
+    pid = tl.program_id(0)
+    offset = tl.arange(0, B0)
+    block_offsets = pid * B0 + offset
+    mask = block_offsets < N0
+    x = tl.load(x_ptr + block_offsets, mask=mask)
+    x = x + 10
+    tl.store(z_ptr + block_offsets, x, mask=mask)
     return
 
 
@@ -260,6 +280,14 @@ def add_vec_spec(x: Float32[32,], y: Float32[32,]) -> Float32[32, 32]:
 @triton.jit
 def add_vec_kernel(x_ptr, y_ptr, z_ptr, N0, N1, B0: tl.constexpr, B1: tl.constexpr):
     # Finish me!
+    # B0 for cols, B1 for rows
+    off_x = tl.arange(0, B0)
+    off_y = tl.arange(0, B1)
+    off_z = off_y[:, None] * B0 + off_x[None, :]
+    x = tl.load(x_ptr + off_x)
+    y = tl.load(y_ptr + off_y)
+    z = y[:, None] + x[None, :]
+    tl.store(z_ptr + off_z, z)
     return
 
 
@@ -287,6 +315,18 @@ def add_vec_block_kernel(
     block_id_x = tl.program_id(0)
     block_id_y = tl.program_id(1)
     # Finish me!
+    offset_x = block_id_x * B0 + tl.arange(0, B0)
+    mask_x = offset_x < N0
+    offset_y = block_id_y * B1 + tl.arange(0, B1)
+    mask_y = offset_y < N1
+    offset_z = offset_y[:, None] * N0 + offset_x[None, :]
+    mask_z = mask_y[:, None] & mask_x[None, :] # broadcast and
+
+    x = tl.load(x_ptr + offset_x, mask=mask_x)
+    y = tl.load(y_ptr + offset_y, mask=mask_y)
+    z = y[:, None] + x[None, :] # add rather than multiply
+    tl.store(z_ptr + offset_z, z, mask=mask_z)
+
     return
 
 
