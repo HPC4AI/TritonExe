@@ -280,7 +280,7 @@ def add_vec_spec(x: Float32[32,], y: Float32[32,]) -> Float32[32, 32]:
 @triton.jit
 def add_vec_kernel(x_ptr, y_ptr, z_ptr, N0, N1, B0: tl.constexpr, B1: tl.constexpr):
     # Finish me!
-    # B0 for cols, B1 for rows
+    # B0 means num of cols, B1 means num of rows
     off_x = tl.arange(0, B0)
     off_y = tl.arange(0, B1)
     off_z = off_y[:, None] * B0 + off_x[None, :]
@@ -354,6 +354,22 @@ def mul_relu_block_kernel(
     block_id_x = tl.program_id(0)
     block_id_y = tl.program_id(1)
     # Finish me!
+    offset_x = block_id_x * B0 + tl.arange(0, B0)
+    mask_x = offset_x < N0
+    offset_y = block_id_y * B1 + tl.arange(0, B1)
+    mask_y = offset_y < N1
+
+    x = tl.load(x_ptr + offset_x, mask=mask_x)
+    y = tl.load(y_ptr + offset_y, mask=mask_y)
+    z = y[:, None] * x[None, :]
+    # neg_mask = z < 0
+    # z = tl.maximum(0.0, z)
+    z = tl.where(z > 0, z, 0)
+
+    offset_z = offset_y[:, None] * N0 + offset_x[None, :]
+    mask_z = mask_y[:, None] & mask_x[None, :] # be careful
+    tl.store(z_ptr + offset_z, z, mask=mask_z)
+    # tl.store(z_ptr + offset_z, 0, mask=neg_mask)
     return
 
 
@@ -394,6 +410,18 @@ def mul_relu_block_back_kernel(
     block_id_i = tl.program_id(0)
     block_id_j = tl.program_id(1)
     # Finish me!
+    offset_i = block_id_i * B0 + tl.arange(0, B0)
+    mask_i = offset_i < N0
+    offset_j = block_id_j * B1 + tl.arange(0, B1)
+    mask_j = offset_j < N1
+    offset_ij = offset_j[:, None] * N0 + offset_i[None, :]
+    mask_ij = mask_j[:, None] & mask_i[None, :]
+    x_tile = tl.load(x_ptr + offset_ij, mask=mask_ij)
+    y = tl.load(y_ptr + offset_j, mask=mask_j)
+    out = x_tile * y[:, None] # broadcast y, then hadamard product
+    z_tile = tl.load(dz_ptr + offset_ij, mask=mask_ij) 
+    out = tl.where(out > 0, z_tile * y[:, None], 0) # chain rule
+    tl.store(dx_ptr + offset_ij, out, mask=mask_ij)
     return
 
 
@@ -419,6 +447,24 @@ def sum_spec(x: Float32[4, 200]) -> Float32[4,]:
 @triton.jit
 def sum_kernel(x_ptr, z_ptr, N0, N1, T, B0: tl.constexpr, B1: tl.constexpr):
     # Finish me!
+    block_idx_i = tl.program_id(0)
+
+    # sum = 0.0
+    # for block_j in range(0, T, B1):
+    #     it_offsets = block_j + tl.arange(0, B1)
+    #     mask=it_offsets<T
+    #     val = tl.load(x_ptr + block_idx_i * T + it_offsets, mask=mask)
+    #     sum += tl.sum(val) # be careful
+    # tl.store(z_ptr + block_idx_i, sum)
+
+    accumulator = tl.zeros([B1], dtype=tl.float32)
+    for block_j in range(0, T, B1):
+        cols = block_j + tl.arange(0, B1)
+        mask = cols < T
+        accumulator += tl.load(x_ptr + block_idx_i * T + cols, mask=mask, other=0.0)
+    final_sum = tl.sum(accumulator, axis=0)
+    tl.store(z_ptr + block_idx_i, final_sum)
+
     return
 
 
@@ -460,6 +506,29 @@ def softmax_kernel(x_ptr, z_ptr, N0, N1, T, B0: tl.constexpr, B1: tl.constexpr):
     block_id_i = tl.program_id(0)
     log2_e = 1.44269504
     # Finish me!
+    x_exp_sum = 0.0
+    x_max = -float('inf')
+
+    for block_j in range(0, T, B1):
+        cols = block_j + tl.arange(0, B1)
+        mask=cols < T
+        x = tl.load(x_ptr + block_id_i * T + cols, mask=mask, other=-float('inf'))
+
+        new_x_max = tl.maximum(x_max, tl.max(x))
+        new_x_exp = tl.exp2(log2_e * (x - new_x_max))
+
+        factor = tl.exp2(log2_e * (x_max - new_x_max))
+        x_exp_sum = tl.sum(new_x_exp) + x_exp_sum * factor
+        x_max = new_x_max
+
+    for block_j in range(0, T, B1):
+        cols = block_j + tl.arange(0, B1)
+        mask=cols < T
+        x = tl.load(x_ptr + block_id_i * T + cols, mask=mask, other=-float('inf'))
+        
+        x_exp = tl.exp2(log2_e * (x - x_max))
+        x_norm = x_exp / x_exp_sum
+        tl.store(z_ptr + block_id_i * T + cols, x_norm, mask=mask)
     return
 
 

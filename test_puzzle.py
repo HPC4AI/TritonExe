@@ -16,15 +16,15 @@ def test(puzzle, puzzle_spec, nelem={}, B={"B0": 32}, print_log=False, device="c
         B["B2"] = 32
 
     torch.manual_seed(0)
-    signature = inspect.signature(puzzle_spec)
+    signature = inspect.signature(puzzle_spec) # func signature
     args = {}
-    for n, p in signature.parameters.items():
+    for n, p in signature.parameters.items(): # parameters' name and dimension
         # print(p)
         args[n + "_ptr"] = (p.annotation.dims, p)
     args["z_ptr"] = (signature.return_annotation.dims, None)
 
     tt_args = []
-    for k, (v, t) in args.items():
+    for k, (v, t) in args.items(): # k means 'x_ptr' or 'y_ptr' or 'z_ptr', v means dims
         tt_args.append(torch.rand(*v, device=device) - 0.5)
         # tt_args.append(torch.ones(*v, device=device))
         if t is not None and t.annotation.dtype == "int32":
