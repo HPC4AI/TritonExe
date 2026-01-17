@@ -576,9 +576,63 @@ def flashatt_kernel(
 ):
     block_id_i = tl.program_id(0)
     log2_e = 1.44269504
-    myexp = lambda x: tl.exp2(log2_e * x)
     # Finish me!
-    return
+
+    qk_max = tl.full((B0,), -float('inf'), dtype=tl.float32) # max初值为一个最小值
+    exp_sum = tl.zeros((B0,), dtype=tl.float32) # sum初始值为0
+    out_sum = tl.zeros((B0,), dtype=tl.float32)
+
+    i_offsets = block_id_i * B0 + tl.arange(0, B0) # 每个线程块负责B0个数据，分配cdiv(T, B0)个线程块
+    i_masks = i_offsets<T
+    q_i = tl.load(q_ptr + i_offsets, mask=i_masks)
+    for j in range(0, T, B1):
+        j_offsets = j + tl.arange(0, B1)
+        j_masks = j_offsets < T
+        k_j = tl.load(k_ptr + j_offsets, mask=j_masks)
+        s_ij = q_i[:, None] * k_j[None, :]
+        mask_ij = i_masks[:, None] & j_masks[None, :]
+        s_ij = tl.where(mask_ij, s_ij, -float('inf')) # 注意要mask调非法位置的值
+
+        # tl.maximum表示element-wise, tl.max表示reduction
+        qk_max_new = tl.maximum(tl.max(s_ij, axis=1), qk_max)
+        s_exp_ij = tl.exp2(log2_e * (s_ij - qk_max_new[:, None]))
+
+        factor = tl.exp2(log2_e * (qk_max - qk_max_new))
+        exp_sum = exp_sum * factor + tl.sum(s_exp_ij, axis=1)
+        qk_max = qk_max_new
+
+        v_j = tl.load(v_ptr + j_offsets, mask=j_masks, other=0.0)
+        out_sum = out_sum * factor + tl.sum(s_exp_ij * v_j[None, :], axis=1) # 注意要加上旧值
+
+    out_sum = out_sum / exp_sum
+    tl.store(z_ptr + i_offsets, out_sum, mask=i_masks)
+
+    # # for loop
+    # num_pids = tl.num_programs(0)
+    # for i in range(0, T, num_pids):
+    #     r_max, r_exp_sum, r_out_sum = -float('inf'), 0.0, 0.0 # 每一行都要初始化一次
+        
+    #     q_i = tl.load(q_ptr + i + block_id_i, mask=(i + block_id_i < T))
+    #     for j in range(0, T, B1):
+    #         offsets_j = j + tl.arange(0, B1)
+    #         k_j = tl.load(k_ptr + offsets_j, mask=offsets_j < T)
+    #         v_j = tl.load(v_ptr + offsets_j, mask=offsets_j < T, other=0.0)
+    #         s_i = q_i * k_j
+    #         s_i = tl.where(offsets_j < T, s_i, -float('inf'))  # 将无效位置设为 -inf
+
+    #         r_max_new = tl.maximum(r_max, tl.max(s_i))
+    #         s_i = tl.exp2(log2_e * (s_i - r_max_new))
+
+    #         factor = tl.exp2(log2_e * (r_max - r_max_new))
+    #         r_exp_sum_new = tl.sum(s_i) + r_exp_sum * factor
+    #         r_max = r_max_new
+    #         r_exp_sum = r_exp_sum_new
+
+    #         o_i = tl.sum(s_i * v_j) # 是一个标量
+    #         r_out_sum = o_i + r_out_sum * factor
+
+    #     r_out_sum = r_out_sum / r_exp_sum
+    #     tl.store(z_ptr + i + block_id_i, r_out_sum, mask=(i + block_id_i) < T)
 
 
 r"""
