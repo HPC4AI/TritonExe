@@ -707,10 +707,43 @@ def dot_kernel(
     B2: tl.constexpr,
     B_MID: tl.constexpr,
 ):
-    block_id_j = tl.program_id(0)
-    block_id_k = tl.program_id(1)
-    block_id_i = tl.program_id(2)
-    # Finish me!
+    pid_m = tl.program_id(0)
+    pid_n = tl.program_id(1)
+    pid_b = tl.program_id(2)
+
+    # batch间的偏移
+    off_batch_x = pid_b * N0 * MID
+    off_batch_y = pid_b * MID * N1
+    off_batch_z = pid_b * N0 * N1
+    # batch内的偏移
+    offs_m = pid_m * B0 + tl.arange(0, B0)
+    offs_n = pid_n * B1 + tl.arange(0, B1)
+
+    # 1. 初始化累加器 
+    z = tl.zeros((B0, B1), dtype=tl.float32)
+
+    # 2. k维度循环
+    for l in tl.range(0, MID, B_MID):
+        offs_k = l + tl.arange(0, B_MID)
+        
+        mask_k = offs_k < MID
+        mask_m = offs_m < N0
+        mask_n = offs_n < N1
+        
+        off_x_2d = off_batch_x + (offs_m[:, None] * MID + offs_k[None, :])
+        off_y_2d = off_batch_y + (offs_k[:, None] * N1 + offs_n[None, :])
+        
+        # Load
+        x = tl.load(x_ptr + off_x_2d, mask=mask_m[:, None] & mask_k[None, :])
+        y = tl.load(y_ptr + off_y_2d, mask=mask_k[:, None] & mask_n[None, :])
+        z += tl.dot(x, y)
+
+    # 3. Store (2D)
+    off_z_2d = off_batch_z + (offs_m[:, None] * N1 + offs_n[None, :])
+    mask_z_2d = (offs_m[:, None] < N0) & (offs_n[None, :] < N1)
+    
+    if pid_b < N2:
+        tl.store(z_ptr + off_z_2d, z, mask=mask_z_2d)
     return
 
 
